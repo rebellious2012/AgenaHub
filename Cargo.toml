@@ -1,0 +1,25 @@
+[package]
+name = "agena-hub"
+description = "AgenaHub — Agent-to-Human Interaction hub на рабочем столе"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+chrono = "0.4.45"
+chrono-tz = "0.10"
+eframe = { version = "0.38.0", features = ["system_fonts"] }
+ical = "0.11"
+pollster = "1"
+rrule = "0.14"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tiny_http = "0.12"
+ureq = { version = "3.5.2", features = ["json"] }
+uuid = { version = "1", features = ["v4"] }
+
+# Компактный релизный exe для виджета.
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"
