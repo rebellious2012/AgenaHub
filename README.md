@@ -153,7 +153,7 @@ Hermes:
 
 ```powershell
 hermes mcp add agena-hub `
-  --command "D:\rabota\rust_projects\weather-widget\target\release\agena-hub.exe" `
+  --command "D:\rabota\rust_projects\agena-hub\target\release\agena-hub.exe" `
   --args --mcp
 ```
 
@@ -164,7 +164,7 @@ OpenCode (`~/.config/opencode/opencode.json`):
   "mcp": {
     "agena-hub": {
       "type": "local",
-      "command": ["D:\\rabota\\rust_projects\\weather-widget\\target\\release\\agena-hub.exe", "--mcp"],
+      "command": ["D:\\rabota\\rust_projects\\agena-hub\\target\\release\\agena-hub.exe", "--mcp"],
       "enabled": true
     }
   }
