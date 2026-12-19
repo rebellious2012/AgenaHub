@@ -2,11 +2,13 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod autostart;
 mod calendar;
 mod config;
 mod history;
 mod mcp;
 mod state;
+mod update;
 mod weather;
 
 use eframe::egui::{
@@ -15,6 +17,8 @@ use eframe::egui::{
 use std::sync::{Arc, RwLock};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
+
+const REPO_URL: &str = "https://github.com/rebellious2012/AgenaHub";
 
 /// Как часто обновлять погоду и как быстро повторять попытку после ошибки.
 const REFRESH_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -27,7 +31,7 @@ const CALENDAR_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// Размер плашки в обычном режиме.
 const WINDOW_SIZE: [f32; 2] = [230.0, 96.0];
 /// Размер панели настроек (она всегда под плашкой и списком).
-const SETTINGS_PANEL_SIZE: [f32; 2] = [300.0, 440.0];
+const SETTINGS_PANEL_SIZE: [f32; 2] = [320.0, 560.0];
 const CARD_GAP: f32 = 8.0;
 
 /// Строка задачи/уведомления: текст переносится, окно растёт вниз.
@@ -205,6 +209,14 @@ impl ListLayout {
     }
 }
 
+#[derive(Debug, Clone)]
+enum UpdateStatus {
+    Checking,
+    UpToDate,
+    Available { version: String, url: String },
+    Error(String),
+}
+
 struct Hub {
     config: config::Config,
     weather: Option<weather::Weather>,
@@ -230,6 +242,12 @@ struct Hub {
     /// Канал фонового запроса календаря.
     calendar_rx: Option<Receiver<Result<Vec<calendar::Event>, String>>>,
     next_calendar_refresh: Instant,
+    /// Проверка обновлений на GitHub.
+    update_rx: Option<Receiver<Result<Option<update::ReleaseInfo>, String>>>,
+    update_status: Option<UpdateStatus>,
+    /// Включён ли автозапуск с Windows (HKCU Run).
+    autostart_enabled: bool,
+    autostart_error: Option<String>,
     /// Желаемый размер окна: меняется вместе с числом строк.
     last_size: [f32; 2],
 }
@@ -258,7 +276,8 @@ impl Hub {
         }
 
         let calendar_url = config.calendar_ics_url.clone().unwrap_or_default();
-        Self {
+        let autostart_enabled = autostart::is_enabled();
+        let mut hub = Self {
             config,
             weather: None,
             error: None,
@@ -278,7 +297,72 @@ impl Hub {
             calendar_error: None,
             calendar_rx: None,
             next_calendar_refresh: Instant::now(),
+            update_rx: None,
+            update_status: None,
+            autostart_enabled,
+            autostart_error: None,
             last_size: WINDOW_SIZE,
+        };
+        hub.spawn_update_check(&cc.egui_ctx);
+        hub
+    }
+
+    fn spawn_update_check(&mut self, ctx: &egui::Context) {
+        if self.update_rx.is_some() {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        self.update_rx = Some(rx);
+        self.update_status = Some(UpdateStatus::Checking);
+        let ctx = ctx.clone();
+        let current = env!("CARGO_PKG_VERSION").to_owned();
+        std::thread::spawn(move || {
+            let result = update::check_latest(&current);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll_update(&mut self) {
+        let Some(rx) = self.update_rx.take() else { return; };
+        match rx.try_recv() {
+            Ok(Ok(Some(info))) => {
+                self.update_status = Some(UpdateStatus::Available {
+                    version: info.version,
+                    url: info.url,
+                });
+            }
+            Ok(Ok(None)) => {
+                self.update_status = Some(UpdateStatus::UpToDate);
+            }
+            Ok(Err(message)) => {
+                self.update_status = Some(UpdateStatus::Error(message));
+            }
+            Err(TryRecvError::Empty) => {
+                self.update_rx = Some(rx);
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.update_status = Some(UpdateStatus::Error("проверка обновлений прервана".to_owned()));
+            }
+        }
+    }
+
+    fn open_url(&self, ctx: &egui::Context, url: &str) {
+        ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+
+    fn toggle_autostart(&mut self) {
+        let target = !self.autostart_enabled;
+        match autostart::set_enabled(target) {
+            Ok(()) => {
+                self.autostart_enabled = target;
+                self.autostart_error = None;
+            }
+            Err(err) => {
+                self.autostart_error = Some(err);
+                // перечитаем фактическое состояние
+                self.autostart_enabled = autostart::is_enabled();
+            }
         }
     }
 
@@ -699,11 +783,38 @@ impl Hub {
                 self.set_settings_open(&ctx, !self.settings.open);
                 ui.close();
             }
-            if ui.button("Обновить").clicked() {
+            if ui.button("Обновить погоду").clicked() {
                 self.next_refresh = Instant::now();
                 self.rx = None;
                 ui.close();
             }
+
+            ui.separator();
+            match &self.update_status {
+                Some(UpdateStatus::Available { version, url }) => {
+                    let url = url.clone();
+                    let label = format!("Скачать обновление v{version}");
+                    if ui.button(egui::RichText::new(label).color(COLOR_NOTIFICATION)).clicked() {
+                        self.open_url(&ctx, &url);
+                        ui.close();
+                    }
+                }
+                Some(UpdateStatus::Checking) => {
+                    ui.add_enabled(false, egui::Button::new("Проверка обновлений…"));
+                }
+                _ => {
+                    if ui.button("Проверить обновления").clicked() {
+                        self.spawn_update_check(&ctx);
+                        ui.close();
+                    }
+                }
+            }
+            if ui.button("Открыть страницу проекта").clicked() {
+                self.open_url(&ctx, REPO_URL);
+                ui.close();
+            }
+
+            ui.separator();
             if ui.button("Выход").clicked() {
                 self.close(&ctx);
                 ui.close();
@@ -1023,6 +1134,51 @@ impl Hub {
             }
         });
 
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(6.0);
+        ui.label(egui::RichText::new("Приложение").size(11.0).color(COLOR_MUTED));
+        let mut autostart = self.autostart_enabled;
+        if ui.checkbox(&mut autostart, "Запускать вместе с Windows").changed() {
+            self.toggle_autostart();
+        }
+        if let Some(err) = &self.autostart_error {
+            ui.label(egui::RichText::new(err).size(10.5).color(COLOR_ERROR));
+        }
+
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(format!("Версия v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(COLOR_MUTED));
+            if ui.small_button("Проверить обновления").clicked() {
+                self.spawn_update_check(ctx);
+            }
+        });
+
+        match &self.update_status {
+            Some(UpdateStatus::Checking) => {
+                ui.label(egui::RichText::new("Проверка обновлений…").size(10.5).color(COLOR_MUTED));
+            }
+            Some(UpdateStatus::UpToDate) => {
+                ui.label(egui::RichText::new("Установлена последняя версия.").size(10.5).color(COLOR_MUTED));
+            }
+            Some(UpdateStatus::Available { version, url }) => {
+                let url = url.clone();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(format!("Доступна v{version}")).size(10.5).color(COLOR_NOTIFICATION));
+                    if ui.small_button("Скачать").clicked() {
+                        self.open_url(ctx, &url);
+                    }
+                });
+            }
+            Some(UpdateStatus::Error(err)) => {
+                ui.label(egui::RichText::new(ellipsize(err, 60)).size(10.5).color(COLOR_ERROR));
+            }
+            None => {}
+        }
+
+        if ui.small_button("Открыть страницу проекта на GitHub").clicked() {
+            self.open_url(ctx, REPO_URL);
+        }
+
         ui.add_space(8.0);
         if ui
             .add_sized([ui.available_width(), 26.0], egui::Button::new("Закрыть"))
@@ -1063,6 +1219,7 @@ impl eframe::App for Hub {
         self.poll_fetch();
         self.poll_search();
         self.poll_calendar();
+        self.poll_update();
 
         if self.rx.is_none() && Instant::now() >= self.next_refresh {
             self.spawn_fetch(ctx);
@@ -1079,6 +1236,7 @@ impl eframe::App for Hub {
         let wake_in = if self.rx.is_some()
             || self.settings.rx.is_some()
             || self.calendar_rx.is_some()
+            || self.update_rx.is_some()
         {
             Duration::from_millis(120)
         } else {
