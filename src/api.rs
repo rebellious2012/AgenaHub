@@ -78,13 +78,24 @@ fn handle(request: &mut Request, shared: &SharedState, token: &str) -> ApiRespon
 
         ("GET", "/api/tasks") => json_response(200, json!({"tasks": state::list_tasks(shared)})),
         ("POST", "/api/tasks") => match parse_body(&body) {
-            Ok(value) => match value.get("text").and_then(Value::as_str).map(str::trim) {
-                Some(text) if !text.is_empty() => {
-                    let task = state::add_task(shared, text.to_owned());
-                    json_response(201, serde_json::to_value(task).unwrap_or_default())
+            Ok(value) => {
+                let title = value
+                    .get("title")
+                    .or_else(|| value.get("text"))
+                    .and_then(Value::as_str)
+                    .map(str::trim);
+                let description = value
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::trim);
+                match title {
+                    Some(title) if !title.is_empty() => {
+                        let task = state::add_task(shared, title.to_owned(), description.map(str::to_owned));
+                        json_response(201, serde_json::to_value(task).unwrap_or_default())
+                    }
+                    _ => json_response(400, json!({"error": "поле title (или text) обязательно и не должно быть пустым"})),
                 }
-                _ => json_response(400, json!({"error": "поле text обязательно и не должно быть пустым"})),
-            },
+            }
             Err(err) => json_response(400, json!({"error": err})),
         },
 
@@ -224,9 +235,9 @@ fn description() -> Value {
             {
                 "method": "POST",
                 "path": "/api/tasks",
-                "description": "Добавить задачу.",
-                "body": {"text": "Проверить логи"},
-                "response": {"id": "…", "text": "…", "done": false, "created_at": 0}
+                "description": "Добавить задачу. `title` до 128 символов, `description` — необязательное подробное описание (показывается по клику). Старое поле `text` принимается как алиас `title`.",
+                "body": {"title": "Проверить логи", "description": "Посмотреть ошибки за ночь"},
+                "response": {"id": "…", "title": "…", "description": "…", "done": false, "created_at": 0}
             },
             {
                 "method": "GET",
@@ -295,13 +306,15 @@ pub fn agent_help() -> String {
 (поля `api_token` и `api_port`). Заголовок: `Authorization: Bearer <api_token>`.
 
 Полное описание эндпоинтов: `GET /api` (JSON).
-Добавить задачу:
+Добавить задачу (`title` до 128 символов, `description` — необязательное подробное
+описание, раскрывается по клику; старое поле `text` работает как алиас `title`):
 
 ```powershell
 $cfg = Get-Content "$env:APPDATA\AgenaHub\config.json" | ConvertFrom-Json
 $headers = @{{ Authorization = "Bearer $($cfg.api_token)" }}
+$body = [Text.Encoding]::UTF8.GetBytes('{{"title":"Проверить логи","description":"Посмотреть ошибки за ночь"}}')
 Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:$($cfg.api_port)/api/tasks" `
-  -Headers $headers -ContentType "application/json" -Body '{{"text":"Проверить логи"}}'
+  -Headers $headers -ContentType "application/json; charset=utf-8" -Body $body
 ```
 
 Уведомление с TTL:

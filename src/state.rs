@@ -9,10 +9,17 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub type SharedState = Arc<RwLock<AppState>>;
 
+pub const MAX_TITLE_LEN: usize = 128;
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Task {
     pub id: String,
-    pub text: String,
+    /// Короткий заголовок (до 128 символов). Поддерживает старое поле `text`.
+    #[serde(default, alias = "text")]
+    pub title: String,
+    /// Необязательное подробное описание.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default)]
     pub done: bool,
     #[serde(default)]
@@ -150,7 +157,7 @@ impl AppState {
         self.tasks.retain(|task| {
             let old = task.done_before(now);
             if old {
-                expired.push(history::Entry::new("task_expired", &task.id, &task.text));
+                expired.push(history::Entry::new("task_expired", &task.id, &task.title));
             }
             !old
         });
@@ -192,10 +199,39 @@ pub fn snapshot(shared: &SharedState) -> Snapshot {
     }
 }
 
-pub fn add_task(shared: &SharedState, text: String) -> Task {
+fn clean_optional(text: Option<String>) -> Option<String> {
+    text.and_then(|t| {
+        let trimmed = t.trim().to_owned();
+        if trimmed.is_empty() { None } else { Some(trimmed) }
+    })
+}
+
+fn normalize_title(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= MAX_TITLE_LEN {
+        return trimmed.to_owned();
+    }
+    let mut out: String = trimmed.chars().take(MAX_TITLE_LEN.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// Добавляет задачу. `description` — необязательное подробное описание.
+/// Если заголовок длиннее [`MAX_TITLE_LEN`], остаток автоматически попадает
+/// в описание, чтобы старые агенты, передающие один длинный `text`, ничего не теряли.
+pub fn add_task(shared: &SharedState, title: String, description: Option<String>) -> Task {
+    let trimmed = title.trim();
+    let overflow = if trimmed.chars().count() > MAX_TITLE_LEN {
+        clean_optional(Some(
+            trimmed.chars().skip(MAX_TITLE_LEN - 1).collect::<String>(),
+        ))
+    } else {
+        None
+    };
     let task = Task {
         id: new_id(),
-        text,
+        title: normalize_title(trimmed),
+        description: clean_optional(description).or(overflow),
         done: false,
         created_at: now(),
         done_at: None,
@@ -208,7 +244,7 @@ pub fn add_task(shared: &SharedState, text: String) -> Task {
     for entry in &expired {
         history::append(entry);
     }
-    history::append(&history::Entry::new("task_added", &task.id, &task.text));
+    history::append(&history::Entry::new("task_added", &task.id, &task.title));
     task
 }
 
@@ -230,7 +266,7 @@ pub fn set_task_done(shared: &SharedState, id: &str, done: bool) -> bool {
                 event = Some(history::Entry::new(
                     if done { "task_completed" } else { "task_reopened" },
                     &task.id,
-                    &task.text,
+                    &task.title,
                 ));
             }
             true
@@ -255,7 +291,7 @@ pub fn delete_task(shared: &SharedState, id: &str) -> bool {
 
     let task = state.tasks.remove(index);
     state.save();
-    history::append(&history::Entry::new("task_deleted", &task.id, &task.text));
+    history::append(&history::Entry::new("task_deleted", &task.id, &task.title));
     true
 }
 
@@ -379,7 +415,8 @@ mod tests {
         let state = AppState {
             tasks: vec![Task {
                 id: "t1".to_owned(),
-                text: "сделать".to_owned(),
+                title: "сделать".to_owned(),
+                description: Some("подробности".to_owned()),
                 done: true,
                 created_at: 42,
                 done_at: Some(43),
@@ -389,7 +426,8 @@ mod tests {
         let json = serde_json::to_string(&state).expect("serialize");
         let parsed: AppState = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(parsed.tasks.len(), 1);
-        assert_eq!(parsed.tasks[0].text, "сделать");
+        assert_eq!(parsed.tasks[0].title, "сделать");
+        assert_eq!(parsed.tasks[0].description.as_deref(), Some("подробности"));
         assert!(parsed.tasks[0].done);
         assert_eq!(parsed.tasks[0].done_at, Some(43));
     }
@@ -407,7 +445,8 @@ mod tests {
     fn task(done: bool, done_at: Option<i64>) -> Task {
         Task {
             id: "t".to_owned(),
-            text: "задача".to_owned(),
+            title: "задача".to_owned(),
+            description: None,
             done,
             created_at: 0,
             done_at,
@@ -451,5 +490,38 @@ mod tests {
     #[test]
     fn done_task_without_timestamp_is_treated_as_old() {
         assert!(task(true, None).done_before(now()));
+    }
+
+    #[test]
+    fn title_is_limited_and_overflow_goes_to_description() {
+        let long: String = std::iter::repeat_n('а', MAX_TITLE_LEN + 25).collect();
+        let shared = Arc::new(RwLock::new(AppState::default()));
+        let task = add_task(&shared, long.clone(), None);
+        assert_eq!(task.title.chars().count(), MAX_TITLE_LEN);
+        assert!(task.title.ends_with('…'));
+        assert_eq!(
+            task.description.as_deref(),
+            Some(long.chars().skip(MAX_TITLE_LEN - 1).collect::<String>().trim())
+        );
+    }
+
+    #[test]
+    fn explicit_description_is_kept_and_blank_becomes_none() {
+        let shared = Arc::new(RwLock::new(AppState::default()));
+        let task = add_task(&shared, "  Коротко  ".to_owned(), Some("   ".to_owned()));
+        assert_eq!(task.title, "Коротко");
+        assert_eq!(task.description, None);
+
+        let task = add_task(&shared, "Заголовок".to_owned(), Some(" Подробно ".to_owned()));
+        assert_eq!(task.description.as_deref(), Some("Подробно"));
+    }
+
+    #[test]
+    fn old_task_json_with_text_field_still_loads() {
+        let json = r#"{"tasks":[{"id":"t1","text":"старая задача"}],"notifications":[]}"#;
+        let state: AppState = serde_json::from_str(json).expect("load old format");
+        assert_eq!(state.tasks.len(), 1);
+        assert_eq!(state.tasks[0].title, "старая задача");
+        assert_eq!(state.tasks[0].description, None);
     }
 }

@@ -82,13 +82,15 @@ fn tools() -> Value {
     json!([
         {
             "name": "add_task",
-            "description": "Добавить задачу в виджет погоды. Задача появится под карточкой погоды.",
+            "description": "Добавить задачу. `title` — короткий заголовок до 128 символов, `description` — необязательное подробное описание (раскрывается по клику). Поле `text` поддерживается как алиас `title`.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "text": {"type": "string", "description": "Текст задачи"}
+                    "title": {"type": "string", "description": "Короткий заголовок задачи (до 128 символов)"},
+                    "text": {"type": "string", "description": "Алиас title для обратной совместимости"},
+                    "description": {"type": "string", "description": "Необязательное подробное описание"}
                 },
-                "required": ["text"],
+                "anyOf": [{"required": ["title"]}, {"required": ["text"]}],
                 "additionalProperties": false
             }
         },
@@ -193,8 +195,16 @@ fn call_tool(id: Option<Value>, request: &Value) -> Value {
 fn dispatch(name: &str, args: &Value) -> Result<String, String> {
     match name {
         "add_task" => {
-            let text = arg_text(args)?;
-            let task = api("POST", "/api/tasks", Some(json!({"text": text})))?;
+            let title = args
+                .get("title")
+                .or_else(|| args.get("text"))
+                .and_then(Value::as_str)
+                .ok_or_else(|| "нужно поле title (или text)".to_owned())?;
+            let mut body = json!({"title": title});
+            if let Some(description) = args.get("description").and_then(Value::as_str) {
+                body["description"] = json!(description);
+            }
+            let task = api("POST", "/api/tasks", Some(body))?;
             Ok(format!(
                 "Задача добавлена, id={}",
                 task.get("id").and_then(Value::as_str).unwrap_or("?")

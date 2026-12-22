@@ -1,4 +1,4 @@
-﻿use serde::Deserialize;
+use serde::Deserialize;
 use std::time::Duration;
 
 pub const REPO: &str = "rebellious2012/AgenaHub";
