@@ -1,7 +1,7 @@
 [package]
 name = "agena-hub"
 description = "AgenaHub — Agent-to-Human Interaction hub на рабочем столе"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 
 [dependencies]
