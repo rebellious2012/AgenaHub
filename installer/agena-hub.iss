@@ -1,8 +1,8 @@
 ; AgenaHub installer (Inno Setup 6)
-; Build: ISCC /DMyAppVersion=0.1.4 installer\agena-hub.iss
+; Build: ISCC /DMyAppVersion=0.1.5 installer\agena-hub.iss
 
 #ifndef MyAppVersion
-#define MyAppVersion "0.1.4"
+#define MyAppVersion "0.1.5"
 #endif
 
 #define MyAppName "AgenaHub"
