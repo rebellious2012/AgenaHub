@@ -40,12 +40,16 @@ const LIST_PADDING: f32 = 10.0;
 /// Отступ между строками списка.
 const LIST_ROW_GAP: f32 = 6.0;
 const LIST_MIN_ROW: f32 = 18.0;
-/// Сколько ширины панели съедают чекбокс, крестик и зазоры.
+/// Сколько ширины панели съедают чекбокс, стрелка, крестик и зазоры.
 const LIST_CONTROLS_WIDTH: f32 = 98.0;
-/// Ширина стрелки раскрытия описания задачи.
+/// Ширина стрелки раскрытия описания задачи (справа от текста, перед крестиком).
 const TASK_CHEVRON_WIDTH: f32 = 14.0;
+/// Зазор между чекбоксом, текстом, стрелкой и крестиком внутри строки задачи.
+const TASK_ROW_SPACING: f32 = 4.0;
 /// Отступ между заголовком задачи и раскрытым описанием.
 const DESC_GAP: f32 = 4.0;
+/// Горизонтальный отступ описания относительно заголовка.
+const DESC_INDENT: f32 = 6.0;
 /// Полоса задачи не должна налезать на панель задач внизу экрана.
 const TASKBAR_RESERVE: f32 = 48.0;
 
@@ -605,8 +609,8 @@ impl Hub {
         }
 
         let text_width = list_text_width(self.layout_width());
-        let title_width = (text_width - TASK_CHEVRON_WIDTH).max(20.0);
-        let desc_width = (title_width - 6.0).max(20.0);
+        let title_width = text_width;
+        let desc_width = (text_width - DESC_INDENT).max(20.0);
         let calendar_width = calendar_text_width(self.layout_width());
         let title_font = FontId::proportional(LIST_FONT_SIZE);
         let desc_font = FontId::proportional(LIST_FONT_SIZE - 1.0);
@@ -1380,6 +1384,8 @@ fn paint_task_row(
 ) {
     ui.push_id(&task.id, |ui| {
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = TASK_ROW_SPACING;
+
             let mut done = task.done;
             if ui.add(egui::Checkbox::new(&mut done, "")).changed() {
                 state::set_task_done(shared, &task.id, done);
@@ -1390,67 +1396,79 @@ fn paint_task_row(
             let has_desc = description.is_some();
             let is_expanded = has_desc && expanded.as_deref() == Some(task.id.as_str());
 
+            // Текст начинается сразу после чекбокса — так же близко к левому краю,
+            // как текст уведомления. Стрелка раскрытия ушла вправо, к крестику.
             ui.allocate_ui_with_layout(
                 Vec2::new(text_width, row_height),
                 egui::Layout::top_down(egui::Align::Min),
                 |ui| {
                     ui.spacing_mut().item_spacing.y = DESC_GAP;
-                    ui.horizontal_top(|ui| {
-                        if has_desc {
-                            let chevron = egui::RichText::new(if is_expanded { "▾" } else { "▸" })
-                                .size(10.0)
-                                .color(COLOR_MUTED);
-                            if ui
-                                .add(egui::Label::new(chevron).sense(egui::Sense::click()))
-                                .on_hover_text("Показать описание")
-                                .clicked()
-                            {
-                                toggle_task_description(expanded, &task.id, ctx);
-                            }
-                        } else {
-                            ui.add_space(TASK_CHEVRON_WIDTH);
-                        }
 
-                        let title = egui::RichText::new(&task.title).size(LIST_FONT_SIZE);
-                        let title = if task.done {
-                            title.strikethrough().color(COLOR_MUTED)
-                        } else {
-                            title.color(COLOR_TEXT)
-                        };
-                        let response = ui.add(
-                            egui::Label::new(title)
-                                .wrap()
-                                .selectable(false)
-                                .sense(if has_desc {
-                                    egui::Sense::click()
-                                } else {
-                                    egui::Sense::hover()
-                                }),
-                        );
-                        if has_desc {
-                            let response = response.on_hover_text("Нажмите, чтобы раскрыть описание");
-                            if response.clicked() {
-                                toggle_task_description(expanded, &task.id, ctx);
-                            }
+                    let title = egui::RichText::new(&task.title).size(LIST_FONT_SIZE);
+                    let title = if task.done {
+                        title.strikethrough().color(COLOR_MUTED)
+                    } else {
+                        title.color(COLOR_TEXT)
+                    };
+                    let response = ui.add(
+                        egui::Label::new(title)
+                            .wrap()
+                            .selectable(false)
+                            .sense(if has_desc {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            }),
+                    );
+                    if has_desc {
+                        let response = response.on_hover_text("Нажмите, чтобы раскрыть описание");
+                        if response.clicked() {
+                            toggle_task_description(expanded, &task.id, ctx);
                         }
-                    });
+                    }
 
                     if let (true, Some(desc)) = (is_expanded, description) {
                         ui.horizontal_top(|ui| {
-                            ui.add_space(6.0);
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(desc)
-                                        .size(LIST_FONT_SIZE - 1.0)
-                                        .color(COLOR_MUTED),
-                                )
-                                .wrap()
-                                .selectable(false),
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.add_space(DESC_INDENT);
+                            let desc_width = (text_width - DESC_INDENT).max(20.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(desc_width, 0.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(desc)
+                                                .size(LIST_FONT_SIZE - 1.0)
+                                                .color(COLOR_MUTED),
+                                        )
+                                        .wrap()
+                                        .selectable(false),
+                                    );
+                                },
                             );
                         });
                     }
                 },
             );
+
+            if has_desc {
+                let chevron = egui::RichText::new(if is_expanded { "▾" } else { "▸" })
+                    .size(10.0)
+                    .color(COLOR_MUTED);
+                if ui
+                    .add_sized(
+                        Vec2::new(TASK_CHEVRON_WIDTH, 18.0),
+                        egui::Label::new(chevron).sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("Показать описание")
+                    .clicked()
+                {
+                    toggle_task_description(expanded, &task.id, ctx);
+                }
+            } else {
+                ui.add_space(TASK_CHEVRON_WIDTH);
+            }
 
             if ui
                 .add(
@@ -1704,6 +1722,66 @@ mod tests {
     #[test]
     fn missing_row_height_falls_back_to_minimum() {
         assert_eq!(row_height(&[], 3), LIST_MIN_ROW);
+    }
+
+    #[test]
+    fn measured_height_matches_painted_task_title() {
+        let ctx = egui::Context::default();
+        let width = list_text_width(WINDOW_SIZE[0]);
+        let text = "#57 GG-P0: блок-пазл — rename Tetris → Block Puzzle, publish + \
+                    how-to/scoring — просрочка 1 дн.";
+        let font = FontId::proportional(LIST_FONT_SIZE);
+
+        let measured = ctx.fonts_mut(|fonts| {
+            fonts
+                .layout(text.to_owned(), font.clone(), Color32::PLACEHOLDER, width)
+                .size()
+                .y
+        });
+
+        let mut painted = 0.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(Rect::from_min_size(
+                        Pos2::ZERO,
+                        Vec2::new(WINDOW_SIZE[0], 1000.0),
+                    ))
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.spacing_mut().item_spacing.x = TASK_ROW_SPACING;
+                        let mut done = false;
+                        ui.add(egui::Checkbox::new(&mut done, ""));
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(width, 0.0),
+                            egui::Layout::top_down(egui::Align::Min),
+                            |ui| {
+                                let resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(text).size(LIST_FONT_SIZE),
+                                    )
+                                    .wrap(),
+                                );
+                                painted = resp.rect.height();
+                            },
+                        );
+                        ui.add_space(TASK_CHEVRON_WIDTH);
+                        ui.add(
+                            egui::Button::new("×")
+                                .frame(false)
+                                .min_size(Vec2::new(18.0, 18.0)),
+                        );
+                    });
+                },
+            );
+        });
+        output.drop_without_applying_deltas();
+
+        assert!(
+            (measured - painted).abs() <= 0.5,
+            "measured={measured}, painted={painted}"
+        );
     }
 
     #[test]
