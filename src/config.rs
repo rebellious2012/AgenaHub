@@ -36,6 +36,12 @@ pub struct Config {
     /// Секретный iCal-адрес Google Calendar (только чтение).
     #[serde(default)]
     pub calendar_ics_url: Option<String>,
+    /// Выводить окно на передний план при новой задаче/уведомлении.
+    #[serde(default = "default_true")]
+    pub bring_to_front: bool,
+    /// Играть звук ICQ при новой задаче/уведомлении.
+    #[serde(default = "default_true")]
+    pub sound_enabled: bool,
 }
 
 impl Default for Config {
@@ -49,6 +55,8 @@ impl Default for Config {
             api_port: Some(DEFAULT_API_PORT),
             api_token: None,
             calendar_ics_url: None,
+            bring_to_front: true,
+            sound_enabled: true,
         }
     }
 }
@@ -146,6 +154,10 @@ impl Config {
 
         self
     }
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_city() -> String {
@@ -262,5 +274,19 @@ mod tests {
             config.calendar_ics_url.as_deref(),
             Some("https://example.com/basic.ics")
         );
+    }
+
+    #[test]
+    fn notification_attention_defaults_to_enabled() {
+        let config = parse("{}");
+        assert!(config.bring_to_front);
+        assert!(config.sound_enabled);
+    }
+
+    #[test]
+    fn notification_attention_can_be_disabled() {
+        let config = parse("{\"bring_to_front\":false,\"sound_enabled\":false}");
+        assert!(!config.bring_to_front);
+        assert!(!config.sound_enabled);
     }
 }

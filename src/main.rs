@@ -7,6 +7,7 @@ mod calendar;
 mod config;
 mod history;
 mod mcp;
+mod notify;
 mod state;
 mod update;
 mod weather;
@@ -14,6 +15,7 @@ mod weather;
 use eframe::egui::{
     self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2,
 };
+use std::collections::HashSet;
 use std::sync::{Arc, RwLock};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
@@ -271,6 +273,10 @@ struct Hub {
     startup_position_checked: bool,
     /// Задача, у которой по клику раскрыто описание (одновременно только одна).
     expanded_task: Option<String>,
+    /// Уже виденные id задач и уведомлений — чтобы замечать только новые.
+    known_tasks: HashSet<String>,
+    known_notifications: HashSet<String>,
+    state_synced: bool,
     /// Желаемый размер окна: меняется вместе с числом строк.
     last_size: [f32; 2],
 }
@@ -326,6 +332,9 @@ impl Hub {
             autostart_error: None,
             startup_position_checked: false,
             expanded_task: None,
+            known_tasks: HashSet::new(),
+            known_notifications: HashSet::new(),
+            state_synced: false,
             last_size: WINDOW_SIZE,
         };
         hub.spawn_update_check(&cc.egui_ctx);
@@ -1229,6 +1238,28 @@ impl Hub {
             ui.label(egui::RichText::new(err).size(10.5).color(COLOR_ERROR));
         }
 
+        let mut bring_to_front = self.config.bring_to_front;
+        if ui
+            .checkbox(&mut bring_to_front, "Выводить окно на передний план")
+            .on_hover_text("При появлении новой задачи или уведомления показывать виджет поверх окон")
+            .changed()
+        {
+            self.config.bring_to_front = bring_to_front;
+            self.save_config();
+        }
+
+        let mut sound = self.config.sound_enabled;
+        if ui
+            .checkbox(&mut sound, "Звук ICQ при новых задачах и уведомлениях")
+            .changed()
+        {
+            self.config.sound_enabled = sound;
+            self.save_config();
+        }
+        if ui.small_button("Проверить звук ICQ").clicked() {
+            notify::play_icq();
+        }
+
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("Версия v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(COLOR_MUTED));
             if ui.small_button("Проверить обновления").clicked() {
@@ -1274,6 +1305,45 @@ impl Hub {
             self.set_settings_open(ctx, false);
         }
     }
+
+    /// Замечает появление новой задачи/уведомления и привлекает внимание:
+    /// выводит окно на передний план и играет звук ICQ (по настройкам).
+    fn check_new_items(&mut self, ctx: &egui::Context) {
+        let tasks: HashSet<String> = self
+            .snapshot
+            .tasks
+            .iter()
+            .map(|task| task.id.clone())
+            .collect();
+        let notes: HashSet<String> = self
+            .snapshot
+            .notifications
+            .iter()
+            .map(|note| note.id.clone())
+            .collect();
+
+        let first_sync = !self.state_synced;
+        let has_new = !first_sync
+            && (tasks.iter().any(|id| !self.known_tasks.contains(id))
+                || notes.iter().any(|id| !self.known_notifications.contains(id)));
+
+        self.known_tasks = tasks;
+        self.known_notifications = notes;
+        if first_sync {
+            self.state_synced = true;
+            return;
+        }
+        if !has_new {
+            return;
+        }
+
+        if self.config.bring_to_front {
+            notify::bring_to_front(ctx);
+        }
+        if self.config.sound_enabled {
+            notify::play_icq();
+        }
+    }
 }
 
 impl eframe::App for Hub {
@@ -1294,6 +1364,7 @@ impl eframe::App for Hub {
         self.calendar_events.retain(|event| event.end > now);
 
         self.snapshot = state::snapshot(&self.shared);
+        self.check_new_items(ctx);
         self.list = self.measure_list(ctx);
 
         let desired = self.desired_size();
