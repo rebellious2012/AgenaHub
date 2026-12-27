@@ -1249,16 +1249,23 @@ impl Hub {
         }
 
         let mut sound = self.config.sound_enabled;
-        if ui
-            .checkbox(&mut sound, "Звук ICQ при новых задачах и уведомлениях")
-            .changed()
-        {
-            self.config.sound_enabled = sound;
-            self.save_config();
-        }
-        if ui.small_button("Проверить звук ICQ").clicked() {
-            notify::play_icq();
-        }
+        ui.horizontal(|ui| {
+            if ui
+                .checkbox(&mut sound, "Звук")
+                .on_hover_text("Звук ICQ при появлении новой задачи или уведомления")
+                .changed()
+            {
+                self.config.sound_enabled = sound;
+                self.save_config();
+            }
+            if ui
+                .small_button("Проверить")
+                .on_hover_text("Проверить звук ICQ")
+                .clicked()
+            {
+                notify::play_icq();
+            }
+        });
 
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(format!("Версия v{}", env!("CARGO_PKG_VERSION"))).size(10.5).color(COLOR_MUTED));
